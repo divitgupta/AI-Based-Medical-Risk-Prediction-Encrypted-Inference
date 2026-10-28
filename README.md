@@ -103,7 +103,7 @@ python3.11 -m venv venv
 # 4. Start the dashboard on http://localhost:5001
 ./scripts/run_app.sh
 
-# Tests (29, ~30 s; one runs genuine encrypted MLP inference)
+# Tests (36, ~1 min; one runs genuine encrypted MLP inference)
 ~/aimlel-venv/bin/python -m pytest tests/ -p no:warnings
 ```
 
@@ -239,42 +239,52 @@ The base paper used Kaggle `johnsmith88/heart-disease-dataset`
 ([`data/raw/heart_disease_base_paper_1025.csv`](data/raw/heart_disease_base_paper_1025.csv),
 downloaded from Kaggle). It has 1,025 rows but only **302 distinct patients**,
 and those are exactly the records of our Cleveland file (same values, same
-inverted labels), each repeated 1–4 times. Running our full pipeline on it
-(`python -m healthguard.base_paper`):
+inverted labels), each repeated 1–4 times. The full pipeline (three models,
+FHE, Elastic Learner) is **retrained on this file twice**, and the site's
+dataset switch shows both on every tab:
+
+```bash
+python -m healthguard.experiment --dataset base1025_patient   # results/base1025_patient/
+python -m healthguard.experiment --dataset base1025_row       # results/base1025_row/
+python -m healthguard.base_paper                              # comparison table
+```
 
 | Accuracy | Logistic Reg. | Encrypted LR | XGBoost | MLP | Test rows also in training |
 |---|---|---|---|---|---|
 | Base paper, as reported (CKKS) | 85% | 84% | — | — | split not described |
-| Ours, split by **row** | 85.9% | 85.9% | 99.2% | 96.2% | 99% |
-| Ours, split by **patient** | 83.5% | 83.5% | 78.1% | 81.0% | 0% |
-| **Our trained models, all 1,025 rows** (not retrained) | **85.2%** | **85.5%** | 80.4% | 83.6% | 0% |
+| Retrained, split by **row** | 85.9% | 85.9% | 99.2% | 96.2% | 99% |
+| **Retrained, split by patient** | **85.7%** | **85.7%** | 79.2% | 84.6% | 0% |
+| Our Cleveland models, not retrained, all 1,025 rows | 85.2% | 85.5% | 80.4% | 83.6% | 0% |
 
+- **Split by patient** keeps every copy of a patient on one side of every
+  split: the outer folds, the inner tuning folds, the MLP's early-stopping
+  slice and the Elastic Learner's inner predictions. No model is ever tested
+  on a patient it trained on.
 - Our logistic regression matches the base paper's 85%, and our encrypted LR
-  keeps every decision (100% agreement) where theirs lost about 1 point.
-- With a row split, 99% of test rows have an identical copy in training, so
-  flexible models memorise their test patients: XGBoost reaches 99.2%. Kept
-  apart by patient, it falls to 78.1%. Any random row split on this file
-  inflates accuracy, especially for complex models.
+  keeps every decision (1,025 / 1,025) where theirs lost about 1 point.
+- **Split by row** (our usual split applied to rows, like a plain random
+  split), 99% of test rows have an identical copy in training, so flexible
+  models memorise their test patients: XGBoost reaches 99.2% (and is even
+  "recommended"). Kept apart by patient, it falls to 79.2%.
 - Split correctly, the base paper's data gives the same answer as our main
   study: added complexity does not help.
+- The last row runs our Cleveland models, unchanged, over the file when the
+  web app starts (each row by the fold model that never saw that patient;
+  nothing saved).
 
-**Our trained models on the whole base-paper file** (the dataset switch on
-the site). Nothing is retrained and nothing is written to disk: when the web
-app starts, it runs all 1,025 rows through the saved Cleveland fold models.
-Every row is a copy of one of our patients, so each row is scored by the fold
-model that never saw that patient. Logistic regression is also run with
-genuine encryption on every row (~11 s at start-up).
+Full results, retrained and split by patient (pooled out-of-fold, 1,025 rows):
 
-| Model | Accuracy | Precision | Recall | F1 | ROC-AUC | Encrypted |
-|---|---|---|---|---|---|---|
-| Base paper, as reported | 85% | — | — | — | — | 84% |
-| **Logistic Regression** 👑 | **85.2%** | **87.3%** | 81.4% | **84.2%** | **0.915** | **85.5%**, same decision on 1,022 / 1,025 rows |
-| MLP | 83.6% | 84.1% | **81.8%** | 82.9% | 0.900 | live, one row at a time (5 s/row) |
-| Elastic Learner | 83.5% | 84.5% | 81.0% | 82.7% | 0.906 | live, one row at a time (55 s/row) |
-| XGBoost | 80.4% | 82.8% | 75.4% | 78.9% | 0.874 | live, one row at a time (50 s/row) |
+| Model | Accuracy | Precision | Recall | F1 | ROC-AUC | Encrypted acc. | Same decision | Encrypted time |
+|---|---|---|---|---|---|---|---|---|
+| **Logistic Regression** 👑 | **85.7%** | **86.1%** | **84.2%** | **85.1%** | 0.912 | 85.7% | **1,025 / 1,025** | **15 ms** |
+| Elastic Learner | 84.7% | 84.8% | 83.6% | 84.2% | 0.913 | — | 1,011 / 1,025 | 28.7 s |
+| MLP | 84.6% | 85.6% | 82.2% | 83.8% | **0.914** | 83.8% | 1,017 / 1,025 | 4.4 s |
+| XGBoost | 79.2% | 80.7% | 75.4% | 77.9% | 0.872 | 79.5% | 1,022 / 1,025 | 24.3 s |
 
-The 3 encrypted LR disagreements are the three copies of patient #85, the
-one borderline case (p = 0.533). Our Cleveland results are unchanged.
+Split by row, for comparison (inflated): LR 85.9%, MLP 96.2%, XGBoost 99.2%,
+Elastic Learner 99.6%. The row-split XGBoost also grows much deeper trees
+(102k bootstraps, 136 s per encrypted patient), because memorising copies
+pays off when they leak into the test set.
 
 Results are reproducible: all runs are seeded, and two runs give identical
 metrics and predictions apart from timings.
@@ -302,6 +312,8 @@ data/raw/        heart_disease.csv (303, main) · heart_disease_base_paper_1025.
                  base_paper_statlog_270.csv, base_paper_framingham_4240.csv (the paper's other two)
 results/         generated: metrics.json, predictions.json, eda.json, base_paper.json, elastic.json,
                  training_curves.json, models/, fhe/{logreg,xgboost,mlp}/
+results/base1025_patient/, results/base1025_row/
+                 the same files for the models retrained on the base paper's file
 scripts/         setup_fhe_env.sh, run_experiments.sh, run_app.sh
 tests/           pipeline-correctness and API tests
 docs/            synopsis, papers, presentation
