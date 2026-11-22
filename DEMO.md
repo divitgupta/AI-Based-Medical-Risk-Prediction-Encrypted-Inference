@@ -3,7 +3,7 @@
 ## Before you start (1 minute)
 
 ```bash
-lsof -ti:5001 | xargs kill -9 2>/dev/null; ./scripts/run_app.sh
+./scripts/run_app.sh --restart
 ```
 
 Wait for these lines in the terminal:
@@ -31,7 +31,8 @@ fonts.
 > made without the server ever seeing the patient's data? The site has four
 > tabs, in the order of this demo.
 
-The **Dataset** switch at the top right flips every tab between three
+The **Dataset** switch sits next to the tabs and stays visible while you
+scroll. It flips every tab between three
 datasets: our Cleveland file (303 patients), and the base paper's own file
 (1,025 rows) with every model **retrained** on it, split *by patient*
 (honest) or *by row* (copies leak, inflated).
@@ -46,7 +47,9 @@ them closed unless someone asks.
 - Walk the pipeline strip left to right: Data → Clean → Preprocess → 5-fold CV
   → Models → Evaluate → FHE.
 - **Class balance:** 138 disease / 165 no disease, mildly imbalanced. Hence
-  stratified folds and class weighting.
+  stratified folds and class weighting. The bars below it show the five
+  strongest signals of disease (blocked vessels, exercise angina, chest pain
+  type, ST depression, max heart rate).
 - **Labels are inverted (strongest viva point):**
   > *"The Kaggle CSV has its labels inverted: target = 1 means no disease.
   > Every clinical sign in this table agrees, and 165 ones matches the 164
@@ -70,7 +73,7 @@ them closed unless someone asks.
   > *"Even a learner built to combine all three can't beat the simplest model."*
 - **ROC curves:** LR and MLP nearly overlap; XGBoost sits below.
 - **Confusion matrices:** read the *missed disease* cell. LR 26, MLP 25,
-  XGBoost 34.
+  XGBoost 34. The bars under them compare the same numbers.
 - **Complexity ladder:** LR has 26 parameters, the MLP 561, XGBoost up to
   6,610 tree nodes.
   > *"More complexity bought nothing on 303 patients. The simplest model is
@@ -119,7 +122,7 @@ Regression.
   5 s and 2.6 GB of keys; XGBoost 50 s and 38,000 bootstraps per patient.
   > *"Accuracy didn't grow with complexity, but encryption cost grew by more
   > than three orders of magnitude. On this data the simple model wins twice."*
-- **Base paper table:**
+- **Copies of each patient record**, then the **Base paper table:**
   > *"The base paper's file has 1,025 rows but only 302 patients, ours,
   > repeated. We retrained everything on it twice. Split by row, 99% of test
   > rows have a copy in training and XGBoost scores 99%. Split by patient it

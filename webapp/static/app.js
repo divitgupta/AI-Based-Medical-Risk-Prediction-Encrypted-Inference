@@ -35,8 +35,13 @@ async function api(path, body) {
   const res = await fetch(withDs(path), body ? {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   } : {});
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  // The server answers JSON even for errors; anything else (a proxy page, a
+  // server that is down) becomes a readable message instead of a parse error.
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* not JSON */ }
+  if (!res.ok || data === null) {
+    throw new Error((data && data.error) || `the server answered ${res.status} ${res.statusText || ""}`.trim());
+  }
   return data;
 }
 
@@ -80,14 +85,25 @@ function show(section) {
   current = section;
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.section === section));
   document.querySelectorAll(".section").forEach((s) => s.classList.toggle("hidden", s.id !== section));
+  const el = $(section);
+  el.querySelector(":scope > .load-error")?.remove();
   if (!rendered[section]) {
     rendered[section] = true;
-    renderers[section]().catch((err) => console.error(err));
+    renderers[section]().catch((err) => {
+      console.error(err);
+      delete rendered[section];          // try again the next time the tab is opened
+      el.insertAdjacentHTML("afterbegin", `<div class="banner disagree load-error">Could not load this tab: ${esc(err.message)}.
+        <small>Check that the server is still running (./scripts/run_app.sh), then open the tab again.</small></div>`);
+    });
   }
-  const nav = document.querySelector(".tabs");
-  if (window.scrollY > nav.offsetTop) window.scrollTo({ top: nav.offsetTop - 12 });
+  const top = $("topbarMark").offsetTop;
+  if (window.scrollY > top) window.scrollTo({ top });
 }
 document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => show(t.dataset.section)));
+
+// The bar gets a border and shadow only once it is stuck to the top.
+new IntersectionObserver(([e]) => $("topbar").classList.toggle("stuck", !e.isIntersecting && e.boundingClientRect.top < 0))
+  .observe($("topbarMark"));
 
 let DATASETS = [];
 async function initDatasets() {
@@ -301,6 +317,18 @@ async function renderDataset() {
   $("hdBalance").innerHTML = balanceBar(hd.class_counts, hd.class_names) +
     `<p class="note">Mildly imbalanced, so splits are stratified and every model uses class weighting.</p>`;
 
+  // The five features most correlated with the (corrected) disease label.
+  const L = hd.correlation.labels, row = hd.correlation.matrix[L.indexOf("disease")];
+  const signals = L.map((l, i) => ({ l, r: row[i] })).filter((x) => x.l !== "disease")
+    .sort((a, b) => Math.abs(b.r) - Math.abs(a.r)).slice(0, 5);
+  const maxR = Math.abs(signals[0].r);
+  $("hdSignals").innerHTML = `<div class="hbars wide">${signals.map((x) => `
+    <div class="hbar-row" data-tip="${esc(names[x.l])}: r = ${x.r.toFixed(2)}">
+      <span class="hbar-label">${esc(names[x.l])}</span>
+      <span class="hbar-track"><span class="hbar-fill" style="width:${(Math.abs(x.r) / maxR) * 100}%;background:${x.r >= 0 ? "var(--c-disease)" : "var(--blue)"}"></span></span>
+      <span class="hbar-val">${x.r >= 0 ? "+" : "−"}${Math.abs(x.r).toFixed(2)}</span></div>`).join("")}</div>` +
+    legend([{ color: "var(--c-disease)", label: "higher value, more disease" }, { color: "var(--blue)", label: "higher value, less disease" }]);
+
   const groups = [
     ["Continuous", hd.groups.continuous, "StandardScaler"],
     ["Binary", hd.groups.binary, "passthrough (already 0/1)"],
@@ -352,8 +380,8 @@ async function renderDataset() {
   $("bpNote").innerHTML = `<p class="note">The base paper's file is not a larger dataset: it is <b>our ${bp.n_distinct} Cleveland
     patients repeated</b> (identical values and labels), ${bp.n_rows.toLocaleString()} rows in total.</p>
     <p class="note">If train and test are split by <i>row</i>, almost every test patient also sits in the training set,
-    so the model is partly tested on patients it has already memorised. The Encryption Cost &amp; Base Paper tab
-    measures how much that inflates accuracy.</p>`;
+    so the model is partly tested on patients it has already memorised. The table below measures how much
+    that inflates accuracy.</p>`;
 
 }
 
@@ -414,6 +442,18 @@ async function renderModels() {
       </div></div>`;
   }).join("");
 
+  const nPos = M[order[0]].pooled.confusion.fn + M[order[0]].pooled.confusion.tp;
+  const maxFn = Math.max(...order.map((m) => M[m].pooled.confusion.fn));
+  const minFn = Math.min(...order.map((m) => M[m].pooled.confusion.fn));
+  $("mcMissed").innerHTML = `<div class="hbars wide">${order.map((m) => {
+    const fn = M[m].pooled.confusion.fn;
+    return `<div class="hbar-row" data-tip="${esc(M[m].name)} missed ${fn} of ${nPos} disease cases">
+      <span class="hbar-label">${esc(M[m].name)}</span>
+      <span class="hbar-track"><span class="hbar-fill" style="width:${(fn / maxFn) * 100}%;background:${MODEL_COLOR[m]}"></span></span>
+      <span class="hbar-val"><b>${fn}</b> of ${nPos}${fn === minFn ? " · fewest" : ""}</span></div>`;
+  }).join("")}</div>
+  <p class="note">A missed case is a patient with disease whom the model called healthy. Fewer is better.</p>`;
+
   const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
   $("mcLadder").innerHTML = order.map((m, i) => {
     const fi = M[m].fold_info, cx = fi.map((f) => f.complexity), p = M[m].pooled;
@@ -428,7 +468,8 @@ async function renderModels() {
     }
     rows.push([m === "mlp" ? "Train time / fold" : "Search + train / fold", ms(mean(fi.map((f) => f.fit_seconds)) * 1000)]);
     return `<div class="rung" style="--c:${MODEL_COLOR[m]}">
-      <div class="rung-step">Complexity ${i + 1} of ${order.length}</div>
+      <div class="rung-step">Complexity ${i + 1} of ${order.length}
+        <span class="meter" aria-hidden="true">${order.map((_, j) => `<i class="${j <= i ? "on" : ""}"></i>`).join("")}</span></div>
       <h4>${esc(M[m].name)}</h4>
       <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
       <dl class="perf"><dt>Recall</dt><dd>${pct(p.recall)}</dd><dt>ROC-AUC</dt><dd>${fix(p.roc_auc)}</dd></dl>
@@ -500,8 +541,8 @@ async function renderFhe() {
   }
 
   $("fxModel").innerHTML = OV.keys.map((k) =>
-    `<option value="${k}">${esc(OV.models[k].name)}${k === "elastic" ? " (combines all 3)" : ""} — ${OV.fhe_status[k].ready
-      ? `encrypted ✓ (~${ms(OV.fhe[k].real_exec_ms_per_sample)})` : "plaintext only"}</option>`).join("");
+    `<option value="${k}">${esc(OV.models[k].name)}${k === "elastic" ? " (all 3)" : ""} · ${OV.fhe_status[k].ready
+      ? `~${ms(OV.fhe[k].real_exec_ms_per_sample)} encrypted` : "plaintext only"}</option>`).join("");
   $("fxPatient").innerHTML = patients.map((p) => `<option value="${p.id}">${p.patient === undefined
     ? `Patient #${p.id}` : `Row #${p.id} · our patient #${p.patient}`} · fold ${p.fold}</option>`).join("");
 
@@ -587,6 +628,7 @@ function resetResult() {
     $(id).className = "result";
     $(id).querySelector(".result-label").textContent = "—";
     $(id).querySelector(".result-meta").textContent = "";
+    $(id).querySelector(".pbar-fill").style.width = "0";
   }
 }
 
@@ -597,15 +639,16 @@ async function runInference() {
   btn.textContent = expected > 2000 ? `Running encrypted… (~${ms(expected)})` : "Running…";
   resetResult();
   document.querySelectorAll(".flow-step").forEach((s) => s.classList.add("running"));
+  ["fxTEnc", "fxTSrv", "fxTDec"].forEach((id) => ($(id).textContent = "…"));
   try {
     const r = await api(`/api/infer/${key}`, { patient_id: +$("fxPatient").value });
     const p = r.plaintext, e = r.encrypted;
-    setResult("fxPlain", p.label, `p(disease) = ${fix(p.prob)} · ${ms(p.latency_ms)}`);
+    setResult("fxPlain", p.label, `p(disease) = ${fix(p.prob)} · ${ms(p.latency_ms)}`, p.prob);
 
     const banner = $("fxBanner");
     const truth = `Ground truth: <b>${r.truth.label}</b>`;
     if (e.available) {
-      setResult("fxEnc", e.label, `p(disease) = ${fix(e.prob)} · ${ms(e.total_ms)} end-to-end`);
+      setResult("fxEnc", e.label, `p(disease) = ${fix(e.prob)} · ${ms(e.total_ms)} end-to-end`, e.prob);
       const t = e.timings_ms;
       $("fxTEnc").textContent = ms(t.preprocess + t.encrypt_ms);
       $("fxTSrv").textContent = ms(t.server_ms);
@@ -633,8 +676,9 @@ async function runInference() {
     }
     banner.classList.remove("hidden");
   } catch (err) {
+    ["fxTEnc", "fxTSrv", "fxTDec"].forEach((id) => ($(id).textContent = "—"));
     $("fxBanner").className = "banner disagree";
-    $("fxBanner").textContent = "Inference failed: " + err.message;
+    $("fxBanner").innerHTML = `Inference failed: ${esc(err.message)}.<small>Nothing was predicted. Try again; if it keeps failing, restart the server with ./scripts/run_app.sh --restart.</small>`;
     $("fxBanner").classList.remove("hidden");
   } finally {
     btn.disabled = false; btn.textContent = "Run inference";
@@ -656,11 +700,12 @@ function renderElasticBreakdown(el, encrypted) {
   $("fxElastic").classList.remove("hidden");
 }
 
-function setResult(id, label, meta) {
+function setResult(id, label, meta, prob) {
   const el = $(id);
   el.className = "result " + (label === "Disease" ? "disease" : "healthy");
   el.querySelector(".result-label").textContent = label;
   el.querySelector(".result-meta").textContent = meta;
+  el.querySelector(".pbar-fill").style.width = `${Math.max(0, Math.min(1, prob)) * 100}%`;   // p(disease) on a 0–1 scale
 }
 
 /* ═══════════════════ 5 · PHASE 2 ═══════════════════ */
@@ -725,7 +770,7 @@ async function renderPhase2() {
   const row = (label, lr, enc, xgb, mlp, leak, cls = "") => `<tr class="${cls}"><td class="left">${label}</td><td>${lr}</td><td>${enc}</td><td>${xgb}</td><td>${mlp}</td><td>${leak}</td></tr>`;
   const ours = (r) => [pct(r.models.logreg.accuracy), pct(r.fhe_logreg.pooled.accuracy), pct(r.models.xgboost.accuracy), pct(r.models.mlp.accuracy),
     pct(r.test_rows_with_copy_in_training_pct, 0)];
-  $("p2Base").innerHTML = `<thead><tr><th class="left">Evaluation (accuracy)</th><th>Logistic Reg.</th><th>Encrypted LR</th><th>XGBoost</th><th>MLP</th>
+  $("p2Base").innerHTML = `<thead><tr><th class="left">Evaluation (accuracy)</th><th>LR</th><th>Encrypted LR</th><th>XGBoost</th><th>MLP</th>
     <th>Test rows also in training</th></tr></thead><tbody>` +
     row(`Base paper, as reported <span class="muted">· ${esc(rep.scheme)}, split ${esc(rep.split)}</span>`, pct(rep.lr_plaintext_accuracy, 0),
       pct(rep.lr_encrypted_accuracy.poly_modulus_8192, 0), "—", "—", "?") +

@@ -175,3 +175,30 @@ def test_base_paper_table_has_our_unchanged_models_row(client, predictions):
     e = client.get("/api/phase2").get_json()["our_models_on_base_file"]
     assert e["n_rows"] == 1025
     assert 0.8 < e["models"]["logreg"]["accuracy"] < 0.9 and e["encrypted_logreg"] is not None
+
+
+# ── A long-running server must survive its FHE circuits going stale ──────
+
+def test_encrypted_run_reloads_a_stale_circuit(client, predictions):
+    """The FHE runtime keeps each circuit in the system temp folder, which the
+    OS purges after a few days. A broken cached circuit must be reloaded."""
+    from webapp import server
+
+    class Stale:
+        def predict(self, x):
+            raise RuntimeError("circuit files were removed")
+
+    k = predictions["fold"][150]
+    server._FHE_CACHE["logreg"][("cleveland", k)] = Stale()
+    r = client.post("/api/infer/logreg", json={"patient_id": 150})
+    assert r.status_code == 200
+    enc = r.get_json()["encrypted"]
+    assert enc["prob"] == pytest.approx(predictions["prob_fhe"]["logreg"][150], abs=1e-3)
+    assert not isinstance(server._FHE_CACHE["logreg"][("cleveland", k)], Stale)
+
+
+def test_server_errors_are_json(client, monkeypatch):
+    from webapp import server
+    monkeypatch.setattr(server, "_plain_prob", lambda *a, **kw: 1 / 0)
+    r = client.post("/api/infer/logreg?encrypted=0", json={"patient_id": 1})
+    assert r.status_code == 500 and "ZeroDivisionError" in r.get_json()["error"]

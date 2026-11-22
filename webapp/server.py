@@ -23,6 +23,7 @@ patient) for one row of the base-paper comparison table. Nothing is saved.
 
 import hashlib
 import json
+import os
 import sys
 import threading
 import time
@@ -31,6 +32,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 from flask import Flask, abort, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -471,8 +473,18 @@ def _encrypted_run(S, key, i, k):
     x_encoded = pipe.named_steps["prep"].transform(S.X.iloc[[i]])
     prep_ms = (time.perf_counter() - t_prep) * 1000
     with _FHE_LOCKS[key]:
-        enc_model, setup_s = _encrypted_model(S, key, k)
-        p_enc, timings, ct, ct_out = enc_model.predict(x_encoded)
+        try:
+            enc_model, setup_s = _encrypted_model(S, key, k)
+            p_enc, timings, ct, ct_out = enc_model.predict(x_encoded)
+        except Exception as e:
+            # The FHE runtime unpacks each circuit into the system temp folder,
+            # which the OS purges after a few days. A server left running that
+            # long loses its circuits, so load this one again and retry once.
+            print(f"  [warn] {S.name}/{key} fold {k}: encrypted run failed ({type(e).__name__}: {e}); "
+                  f"reloading the circuit and retrying")
+            _FHE_CACHE[key].pop((S.name, k), None)
+            enc_model, setup_s = _encrypted_model(S, key, k)
+            p_enc, timings, ct, ct_out = enc_model.predict(x_encoded)
     return {"prob": p_enc, "timings_ms": {"preprocess": prep_ms, **timings},
             "setup_ms": setup_s * 1000, "ct": ct, "ct_out": ct_out}
 
@@ -587,10 +599,20 @@ def bad_request(err):
     return jsonify({"error": getattr(err, "description", str(err))}), err.code
 
 
+@app.errorhandler(Exception)
+def server_error(err):
+    """Every API error is JSON, so the dashboard can show what went wrong."""
+    if isinstance(err, HTTPException):
+        return jsonify({"error": err.description}), err.code
+    app.logger.exception("unhandled error on %s", request.path)
+    return jsonify({"error": f"{type(err).__name__}: {err}"}), 500
+
+
 def main():
     load_state()
-    print("Serving on http://localhost:5001")
-    app.run(host="127.0.0.1", port=5001, debug=False)
+    port = int(os.environ.get("PORT", "5001"))
+    print(f"Serving on http://localhost:{port}")
+    app.run(host="127.0.0.1", port=port, debug=False)
 
 
 if __name__ == "__main__":

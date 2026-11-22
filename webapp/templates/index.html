@@ -22,29 +22,31 @@
         <p class="hero-sub">Three models of increasing complexity compared with 5-fold cross-validation on
         Heart Disease — each one also served under Fully Homomorphic Encryption, so the server never
         sees the patient's data.</p>
-      </div>
-      <div class="hero-side">
-        <div class="ds-switch">
-          <span class="ds-switch-label">Dataset</span>
-          <div class="theme-toggle" id="dsToggle" role="group" aria-label="Dataset"></div>
-        </div>
-        <div class="theme-toggle" role="group" aria-label="Colour theme">
-          <button class="theme-btn" data-theme="light">Light</button>
-          <button class="theme-btn" data-theme="dark">Dark</button>
-        </div>
         <div class="hero-pills">
           <span class="pill-badge teal"><span class="dot"></span>Working prototype · Phase 1 + 2</span>
           <span class="pill-badge" id="dsPill">Heart Disease · 5-fold CV</span>
         </div>
       </div>
+      <div class="theme-toggle" role="group" aria-label="Colour theme">
+        <button class="theme-btn" data-theme="light">Light</button>
+        <button class="theme-btn" data-theme="dark">Dark</button>
+      </div>
     </header>
 
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-section="overview" role="tab"><span class="tab-n">1</span>Overview &amp; Data</button>
-      <button class="tab" data-section="models" role="tab"><span class="tab-n">2</span>Results</button>
-      <button class="tab" data-section="fhe" role="tab"><span class="tab-n">3</span>Encrypted Demo</button>
-      <button class="tab" data-section="phase2" role="tab"><span class="tab-n">4</span>Cost &amp; Base Paper</button>
-    </nav>
+    <!-- Sticky bar: section tabs + dataset switch stay reachable while scrolling. -->
+    <div id="topbarMark"></div>
+    <div class="topbar" id="topbar">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-section="overview" role="tab"><span class="tab-n">1</span>Overview &amp; Data</button>
+        <button class="tab" data-section="models" role="tab"><span class="tab-n">2</span>Results</button>
+        <button class="tab" data-section="fhe" role="tab"><span class="tab-n">3</span>Encrypted Demo</button>
+        <button class="tab" data-section="phase2" role="tab"><span class="tab-n">4</span>Cost &amp; Base Paper</button>
+      </nav>
+      <div class="ds-switch">
+        <span class="ds-switch-label">Dataset</span>
+        <div class="theme-toggle" id="dsToggle" role="group" aria-label="Dataset"></div>
+      </div>
+    </div>
 
     <div class="ds-banner hidden" id="dsBanner"></div>
 
@@ -71,6 +73,8 @@
             <p class="eyebrow">Data · target</p>
             <h3 class="card-title">Class balance</h3>
             <div id="hdBalance"></div>
+            <h4 class="mini-h spaced">Strongest signals of disease <span class="muted">· correlation with the label</span></h4>
+            <div id="hdSignals"></div>
           </div>
           <div class="card list-card warn">
             <p class="eyebrow warn"><span class="dot"></span>Data quality</p>
@@ -147,6 +151,8 @@
             <p class="eyebrow">Errors</p>
             <h3 class="card-title">Confusion matrices <span class="muted">· threshold 0.5</span></h3>
             <div id="mcConfusion" class="cm-grid"></div>
+            <h4 class="mini-h spaced">Missed disease cases <span class="muted">· the costly error</span></h4>
+            <div id="mcMissed"></div>
           </div>
         </div>
 
@@ -258,11 +264,15 @@
                 <span class="result-kind">Plaintext</span>
                 <span class="result-label">—</span>
                 <span class="result-meta"></span>
+                <div class="pbar" aria-hidden="true"><span class="pbar-fill"></span><span class="pbar-mid"></span></div>
+                <div class="pbar-scale" aria-hidden="true"><span>0</span><span>0.5 threshold</span><span>1</span></div>
               </div>
               <div class="result" id="fxEnc">
                 <span class="result-kind">FHE</span>
                 <span class="result-label">—</span>
                 <span class="result-meta"></span>
+                <div class="pbar" aria-hidden="true"><span class="pbar-fill"></span><span class="pbar-mid"></span></div>
+                <div class="pbar-scale" aria-hidden="true"><span>0</span><span>0.5 threshold</span><span>1</span></div>
               </div>
             </div>
             <div class="banner hidden" id="fxBanner"></div>
@@ -312,13 +322,6 @@
           </div>
         </div>
 
-        <div class="card">
-          <p class="eyebrow">Base paper · Naresh &amp; Reddi (2025)</p>
-          <h3 class="card-title">Our models on the base paper's own dataset <span class="muted">· 1,025 rows, all copies of our patients</span></h3>
-          <table class="table" id="p2Base"></table>
-          <p class="note" id="p2BaseNote"></p>
-        </div>
-
         <div class="grid-2">
           <div class="card">
             <p class="eyebrow">Base paper's file</p>
@@ -331,6 +334,14 @@
             <div id="bpNote"></div>
           </div>
         </div>
+
+        <div class="card">
+          <p class="eyebrow">Base paper · Naresh &amp; Reddi (2025)</p>
+          <h3 class="card-title">Our models on the base paper's own dataset <span class="muted">· 1,025 rows, all copies of our patients</span></h3>
+          <table class="table" id="p2Base"></table>
+          <p class="note" id="p2BaseNote"></p>
+        </div>
+
 
         <details class="more">
           <summary>More encryption details <span class="muted">· quantisation study, ReLU vs x² activation</span></summary>

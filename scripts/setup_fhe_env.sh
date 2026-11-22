@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Concrete ML calls the system linker without quoting its arguments, so FHE
 # compilation fails when the interpreter lives under a path containing spaces
-# (this project is in ".../3rd year/AIML EL"). This mirrors the project venv to
+# (this project sits under ".../3rd year/..."). This mirrors the project venv to
 # ~/aimlel-venv, a space-free path, and checks that a circuit compiles.
 set -euo pipefail
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -103,7 +103,7 @@ python3.11 -m venv venv
 # 4. Start the dashboard on http://localhost:5001
 ./scripts/run_app.sh
 
-# Tests (36, ~1 min; one runs genuine encrypted MLP inference)
+# Tests (38, ~1 min; one runs genuine encrypted MLP inference)
 ~/aimlel-venv/bin/python -m pytest tests/ -p no:warnings
 ```
 
@@ -112,7 +112,12 @@ its arguments, so FHE compilation breaks when Python lives under a path that
 contains spaces. `setup_fhe_env.sh` copies the venv to a space-free path and
 checks that a circuit compiles and runs encrypted.
 
-If port 5001 is already in use: `lsof -ti:5001 | xargs kill -9`
+If port 5001 is already in use: `./scripts/run_app.sh --restart` stops the old
+server first, and `PORT=5002 ./scripts/run_app.sh` uses another port.
+
+The server can be left running: if the operating system clears the temporary
+files of an encrypted circuit (macOS does after a few days), the circuit is
+reloaded on the next encrypted run.
 
 ## Method
 
