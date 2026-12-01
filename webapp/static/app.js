@@ -40,7 +40,9 @@ async function api(path, body) {
   let data = null;
   try { data = await res.json(); } catch (e) { /* not JSON */ }
   if (!res.ok || data === null) {
-    throw new Error((data && data.error) || `the server answered ${res.status} ${res.statusText || ""}`.trim());
+    const err = new Error((data && data.error) || `the server answered ${res.status} ${res.statusText || ""}`.trim());
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -547,6 +549,25 @@ async function renderFhe() {
     ? `Patient #${p.id}` : `Row #${p.id} · our patient #${p.patient}`} · fold ${p.fold}</option>`).join("");
 
   SCENARIOS = await get("/api/scenarios");
+  SPEC = await get("/api/feature_spec");
+  buildCustomForm();
+  document.querySelectorAll("#fxMode .toggle-btn").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+  $("fxRandomize").onclick = () => fillCustom(randomValues());
+  // Typical patient of each class, from the selected dataset (each distinct patient counted once).
+  for (const cls of ["0", "1"]) {
+    $(`fxTypical${cls}`).onclick = () => {
+      fillCustom(Object.fromEntries(SPEC.features.map((f) => [f.feature, f.typical[cls]])));
+      const d = DATASETS.find((x) => x.key === DS);
+      $("fxCustomNote").textContent = `Median / most common value of each feature among the ${SPEC.typical_counts[cls]} patients `
+        + `${cls === "1" ? "with" : "without"} disease${d && d.base ? " in the base paper's file (each patient counted once)" : ""}. `
+        + "Change any value, then run.";
+    };
+  }
+  $("fxFromPatient").onclick = async () => {
+    const p = await get(`/api/patient/${$("fxPatient").value}`);
+    fillCustom(p.values);
+    $("fxCustomNote").textContent = `Copied from patient #${p.id}. Change any value, then run.`;
+  };
 
   $("fxPatient").onchange = () => loadPatient();
   $("fxModel").onchange = () => { clearScenario(); resetResult(); modelChanged(); };
@@ -558,6 +579,99 @@ async function renderFhe() {
   $("fxPatient").value = patients[Math.floor(Math.random() * patients.length)].id;
   modelChanged();
   loadPatient();
+  setMode(FX_MODE);
+}
+
+/* ─── Custom patient: values typed in or randomised ────────────────────── */
+let FX_MODE = "dataset";   // "dataset" | "custom"
+let SPEC = null;           // /api/feature_spec: how each of the 13 inputs may be entered
+let CUSTOM_VALUES = null;  // kept across dataset switches
+
+function setMode(mode) {
+  FX_MODE = mode;
+  document.querySelectorAll("#fxMode .toggle-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  $("fxDatasetMode").classList.toggle("hidden", mode !== "dataset");
+  $("fxCustomMode").classList.toggle("hidden", mode !== "custom");
+  clearScenario();
+  resetResult();
+  if (mode === "custom") {
+    $("fxCustomNote").textContent = `A made-up patient is new to every model, so it is scored by the fold-${SPEC.fold} models. `
+      + "Ranges are the ones seen in the dataset.";
+  }
+}
+
+const unitText = (f) => (f.unit && f.unit !== "code" ? f.unit : "");
+
+function buildCustomForm() {
+  $("fxCustomForm").innerHTML = SPEC.features.map((f) => {
+    const id = `cf_${f.feature}`;
+    const control = f.type === "number"
+      ? `<input class="select" type="number" id="${id}" name="${f.feature}" min="${f.min}" max="${f.max}" step="${f.step}" inputmode="decimal">`
+      : `<select class="select" id="${id}" name="${f.feature}">${f.allow_unknown ? `<option value="">Unknown (imputed)</option>` : ""}${
+          f.options.map((o) => `<option value="${o.value}">${esc(o.label)}</option>`).join("")}</select>`;
+    const hint = f.type === "number" ? `${f.min}–${f.max}${unitText(f) ? " " + unitText(f) : ""}` : "";
+    return `<label class="cf" for="${id}"><span class="cf-label">${esc(f.label)}</span>${control}
+      <span class="cf-hint" data-hint="${esc(hint)}">${esc(hint)}</span></label>`;
+  }).join("");
+  $("fxCustomForm").querySelectorAll("input, select").forEach((el) => (el.oninput = () => {
+    validateField(el); resetResult(); CUSTOM_VALUES = readCustom().values;
+  }));
+  $("fxCustomForm").onsubmit = (e) => { e.preventDefault(); runInference(); };
+  fillCustom(CUSTOM_VALUES || Object.fromEntries(SPEC.features.map((f) => [f.feature, f.default])));
+}
+
+function fillCustom(values) {
+  for (const f of SPEC.features) {
+    const el = $(`cf_${f.feature}`), v = values[f.feature];
+    el.value = v === null || v === undefined ? (f.allow_unknown ? "" : f.default) : (f.step === 0.1 ? Number(v).toFixed(1) : v);
+    validateField(el);
+  }
+  resetResult();
+  CUSTOM_VALUES = readCustom().values;
+}
+
+function randomValues() {
+  // Each value is drawn on its own from the dataset's typical range
+  // (10th–90th percentile) or in proportion to how often each code occurs,
+  // so every value is plausible but the combination is a new patient.
+  return Object.fromEntries(SPEC.features.map((f) => {
+    if (f.type === "number") {
+      const v = f.q10 + Math.random() * (f.q90 - f.q10);
+      return [f.feature, Math.round(v / f.step) * f.step];
+    }
+    const total = f.options.reduce((a, o) => a + o.freq, 0);
+    let r = Math.random() * total;
+    return [f.feature, (f.options.find((o) => (r -= o.freq) < 0) || f.options[0]).value];
+  }));
+}
+
+function fieldError(f, raw) {
+  if (raw === "") return f.allow_unknown ? null : "required";
+  const v = Number(raw);
+  if (!Number.isFinite(v)) return "not a number";
+  if (f.type === "number" && (v < f.min || v > f.max)) return `must be ${f.min}–${f.max}`;
+  return null;
+}
+
+function validateField(el) {
+  const f = SPEC.features.find((x) => x.feature === el.name);
+  const err = fieldError(f, el.value.trim());
+  const hint = el.parentElement.querySelector(".cf-hint");
+  el.classList.toggle("invalid", !!err);
+  hint.classList.toggle("error", !!err);
+  hint.textContent = err ? err : hint.dataset.hint;
+  return err;
+}
+
+function readCustom() {
+  const values = {}, errors = [];
+  for (const f of SPEC.features) {
+    const el = $(`cf_${f.feature}`), raw = el.value.trim();
+    const err = validateField(el);
+    if (err) errors.push(`${f.label}: ${err}`);
+    values[f.feature] = raw === "" ? null : Number(raw);
+  }
+  return { values, errors };
 }
 
 function modelChanged() {
@@ -641,12 +755,23 @@ async function runInference() {
   document.querySelectorAll(".flow-step").forEach((s) => s.classList.add("running"));
   ["fxTEnc", "fxTSrv", "fxTDec"].forEach((id) => ($(id).textContent = "…"));
   try {
-    const r = await api(`/api/infer/${key}`, { patient_id: +$("fxPatient").value });
+    let body = { patient_id: +$("fxPatient").value };
+    if (FX_MODE === "custom") {
+      const c = readCustom();
+      if (c.errors.length) {
+        const err = new Error(c.errors.join("; "));
+        err.status = 400;
+        throw err;
+      }
+      body = { features: c.values };
+    }
+    const r = await api(`/api/infer/${key}`, body);
     const p = r.plaintext, e = r.encrypted;
     setResult("fxPlain", p.label, `p(disease) = ${fix(p.prob)} · ${ms(p.latency_ms)}`, p.prob);
 
     const banner = $("fxBanner");
-    const truth = `Ground truth: <b>${r.truth.label}</b>`;
+    const truth = r.truth ? `Ground truth: <b>${r.truth.label}</b>` : "Made-up patient, so there is no ground truth";
+    const verdict = (label) => (r.truth ? ` (${label === r.truth.label ? "correct" : "incorrect"})` : "");
     if (e.available) {
       setResult("fxEnc", e.label, `p(disease) = ${fix(e.prob)} · ${ms(e.total_ms)} end-to-end`, e.prob);
       const t = e.timings_ms;
@@ -659,12 +784,11 @@ async function runInference() {
         <div><span class="k">server returns</span> ${e.result_ciphertext_bytes.toLocaleString()} bytes · fingerprint changes every run — encryption is randomised</div>
         ${e.setup_ms > 0 ? `<div><span class="k">one-off</span> ${ms(e.setup_ms)} to load this fold's circuit and generate its keys (not counted above)</div>` : ""}`;
       $("fxCipher").classList.remove("hidden");
-      const correct = (e.label === r.truth.label);
       const q = OV ? qset(OV.fhe[key].settings) : "low-bit";
       banner.className = "banner " + (e.agree ? "agree" : "disagree");
       if (r.elastic) renderElasticBreakdown(r.elastic, true);
       banner.innerHTML = e.agree
-        ? `✓ Predictions agree — ${e.label}. ${truth} (${correct ? "correct" : "incorrect"}).<small>The server produced this without seeing any of the patient's values.</small>`
+        ? `✓ Predictions agree — ${e.label}. ${truth}${verdict(e.label)}.<small>The server produced this without seeing any of the patient's values.</small>`
         : `⚠ Encrypted (${e.label}) and plaintext (${p.label}) disagree. ${truth}.<small>p(disease) is ${fix(p.prob)} in plaintext — close to 0.5, so ${q} quantisation tips the decision.</small>`;
     } else {
       $("fxEnc").classList.add("off");
@@ -672,13 +796,15 @@ async function runInference() {
       $("fxEnc").querySelector(".result-meta").textContent = e.reason;
       if (r.elastic) renderElasticBreakdown(r.elastic, false);
       banner.className = "banner info";
-      banner.innerHTML = `${esc(r.model_name)}: plaintext prediction ${p.label}. ${truth} (${p.label === r.truth.label ? "correct" : "incorrect"}).<small>${esc(e.reason)}</small>`;
+      banner.innerHTML = `${esc(r.model_name)}: plaintext prediction ${p.label}. ${truth}${verdict(p.label)}.<small>${esc(e.reason)}</small>`;
     }
     banner.classList.remove("hidden");
   } catch (err) {
     ["fxTEnc", "fxTSrv", "fxTDec"].forEach((id) => ($(id).textContent = "—"));
     $("fxBanner").className = "banner disagree";
-    $("fxBanner").innerHTML = `Inference failed: ${esc(err.message)}.<small>Nothing was predicted. Try again; if it keeps failing, restart the server with ./scripts/run_app.sh --restart.</small>`;
+    $("fxBanner").innerHTML = err.status === 400
+      ? `Check the values: ${esc(err.message)}.<small>Nothing was predicted. Fix the value and run again.</small>`
+      : `Inference failed: ${esc(err.message)}.<small>Nothing was predicted. Try again; if it keeps failing, restart the server with ./scripts/run_app.sh --restart.</small>`;
     $("fxBanner").classList.remove("hidden");
   } finally {
     btn.disabled = false; btn.textContent = "Run inference";

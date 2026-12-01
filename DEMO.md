@@ -1,12 +1,55 @@
-# Demo walkthrough: Working Prototype · Phase 1 + Phase 2
+# Demo README: Working Prototype · Phase 1 + Phase 2
 
-## Before you start (1 minute)
+Everything you need to set up, run and present the project: first-time setup,
+starting the dashboard, a checklist for the morning of the demo, the 11-minute
+walkthrough, fixes for common problems, and viva answers.
+
+| | |
+|---|---|
+| Dashboard | <http://localhost:5001> (runs offline: no CDN, no web fonts) |
+| Slides | [`docs/presentation/EL_Final_RVCE_AIML.pptx`](docs/presentation/EL_Final_RVCE_AIML.pptx) |
+| Full project write-up | [README.md](README.md) |
+
+**Contents:** [1 · Setup](#1--first-time-setup-once) ·
+[2 · Start](#2--start-the-dashboard) ·
+[3 · Checklist](#3--before-the-demo-5-minutes) ·
+[4 · Walkthrough](#4--the-walkthrough-about-11-minutes) ·
+[5 · Troubleshooting](#5--troubleshooting) · [Viva Q&A](#viva-qa)
+
+---
+
+## 1 · First-time setup (once)
+
+Needs **Python 3.11** on macOS or Linux. Run from the project folder.
+
+```bash
+python3.11 -m venv venv
+./venv/bin/pip install -r requirements.txt
+./scripts/setup_fhe_env.sh
+```
+
+`setup_fhe_env.sh` copies the venv to `~/aimlel-venv`, a path without spaces
+(Concrete ML's FHE compiler breaks on paths like `.../3rd year/...`), and ends
+with `✓ FHE compile + encrypted execution OK`.
+
+The trained models and results are already in `results/`, so there is nothing
+to train. To rebuild everything from scratch (~30 min):
+`./scripts/run_experiments.sh`.
+
+Optional check that everything works (49 tests, ~1 min):
+
+```bash
+~/aimlel-venv/bin/python -m pytest tests/ -p no:warnings
+```
+
+## 2 · Start the dashboard
 
 ```bash
 ./scripts/run_app.sh --restart
 ```
 
-Wait for these lines in the terminal:
+`--restart` stops any old server on port 5001 first. To use another port:
+`PORT=5002 ./scripts/run_app.sh`. Startup takes a few seconds. Wait for:
 
 ```
 [cleveland] loaded 3 models × 5 folds (303 rows); artifacts consistent with predictions.json
@@ -16,15 +59,27 @@ Wait for these lines in the terminal:
 Serving on http://localhost:5001
 ```
 
-Then open <http://localhost:5001>. Everything runs offline: no CDN, no web
-fonts.
+Then open <http://localhost:5001>. Stop the server with `Ctrl+C`.
 
-**Fallback:** if anything breaks, the Phase-0 version still runs:
+## 3 · Before the demo (5 minutes)
+
+- [ ] Restart the server (`./scripts/run_app.sh --restart`) so it starts clean.
+- [ ] Dataset switch on **Cleveland (303)**, Results tab shows LR at 85.1%.
+- [ ] **Warm up the slow models:** on the Encrypted Demo tab, run one MLP and
+      one XGBoost prediction. The first MLP run loads 2.6 GB of keys (~8 s
+      extra); after that it takes ~5 s.
+- [ ] Browser zoom at 100–110% and the **More details** bars closed.
+- [ ] Slides open on slide 1; the dashboard in a second window.
+- [ ] Laptop on charger: XGBoost runs ~50 s of genuine encryption on the CPU.
+
+**Fallback:** if the dashboard won't start, the Phase-0 version still runs:
 `cd archive/v1-2026-09-30 && ~/aimlel-venv/bin/python app.py`.
 
 ---
 
-## Opening line
+## 4 · The walkthrough (about 11 minutes)
+
+### Opening line
 
 > The project asks two questions from the synopsis. How does diagnostic
 > performance change as model complexity increases? And can a prediction be
@@ -40,7 +95,7 @@ Demo on Cleveland; switch at the end of tab 4 (see below). Grey
 **More details** bars at the bottom of each tab hold the extra charts. Leave
 them closed unless someone asks.
 
-## 1 · Overview & Data (2 min)
+### 1 · Overview & Data (2 min)
 
 - Stat cards: **303** patients, **14** attributes (13 features + target),
   **3** models, **5** CV folds.
@@ -59,7 +114,7 @@ them closed unless someone asks.
   (one-hot for chest pain type, a category not a number), the correlation
   matrix and the invalid codes.
 
-## 2 · Results (3 min), the core of the demo
+### 2 · Results (3 min), the core of the demo
 
 - **Leaderboard:** all four models side by side, with encrypted time.
   - LR: 85.1% accuracy, 81.2% recall, 0.915 AUC, **12 ms** encrypted
@@ -82,7 +137,7 @@ them closed unless someone asks.
   than the gaps between models), the hyperparameters chosen in each fold, the
   MLP training curve and the Elastic Learner's weights per fold.
 
-## 3 · Encrypted Demo (3 min), the "wow" moment
+### 3 · Encrypted Demo (3 min), the "wow" moment
 
 Use the three **Quick scenarios** chips in the Patient card. Each one loads a
 real patient (chosen by the selected model's own out-of-fold probability) and
@@ -114,8 +169,20 @@ Regression.
    > *"Encryption works for all three models. What changes is the price."*
    **Elastic Learner** runs all three encrypted circuits (~40–55 s) and shows
    how each model's decrypted answer was combined on the client.
+6. **Custom values:** switch the Patient card to *Custom values*. Press
+   **🎲 Randomize** (or type values, or *Copy selected patient* and change one,
+   e.g. raise the ST depression) and run. The same encrypted flow runs on a
+   patient who exists nowhere in the data.
+   > *"Give me any patient: the server still never sees the values."*
+   **Typical: no disease** and **Typical: disease** fill in the most common
+   values of each group (each patient counted once, also on the base paper's
+   data), so you can show both answers in two clicks.
+   A made-up patient is new to every model, so the fold-1 models score it;
+   there is no ground truth to compare with. Inputs are limited to the
+   ranges seen in the dataset, and an out-of-range value is flagged before
+   anything runs.
 
-## 4 · Cost & Base Paper (3 min), Phase 2
+### 4 · Cost & Base Paper (3 min), Phase 2
 
 - **Accuracy table:** every model keeps its accuracy encrypted.
 - **Cost table and the two log-scale charts:** LR 12 ms and no keys; MLP
@@ -140,7 +207,7 @@ Regression.
   bits are cheaper but drift further) and ReLU vs x² (what CKKS needs; no
   cheaper under TFHE).
 
-## Closing line
+### Closing line
 
 > All three models now run under encryption with no loss of accuracy. The
 > cost of that privacy rises from milliseconds to nearly a minute per patient
@@ -149,6 +216,18 @@ Regression.
 > keep private.
 
 ---
+
+## 5 · Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `Port 5001 is already in use` | `./scripts/run_app.sh --restart`, or `PORT=5002 ./scripts/run_app.sh` |
+| `~/aimlel-venv/bin/python not found` | Run `./scripts/setup_fhe_env.sh` (section 1) |
+| `No results yet` | `results/` is missing: `git checkout results/` or run `./scripts/run_experiments.sh` |
+| Server was left running for days | Nothing to do: if the OS cleared an encrypted circuit's temp files, the server reloads it and retries automatically. If a run still fails, restart the server. |
+| MLP or XGBoost feels slow | Expected: MLP ~5 s, XGBoost ~50 s, Elastic Learner ~55 s. Start XGBoost and keep talking. |
+| "Check the values: …" banner in custom mode | A typed value is outside the range seen in the dataset; the message names the field. Fix it or press Randomize. |
+| Page looks broken or stale | Hard refresh (`Cmd+Shift+R`) |
 
 ## Viva Q&A
 

@@ -199,6 +199,73 @@ def test_encrypted_run_reloads_a_stale_circuit(client, predictions):
 
 def test_server_errors_are_json(client, monkeypatch):
     from webapp import server
-    monkeypatch.setattr(server, "_plain_prob", lambda *a, **kw: 1 / 0)
+    monkeypatch.setattr(server, "_row_prob", lambda *a, **kw: 1 / 0)
     r = client.post("/api/infer/logreg?encrypted=0", json={"patient_id": 1})
     assert r.status_code == 500 and "ZeroDivisionError" in r.get_json()["error"]
+
+
+# ── Custom patient: values typed into the Encrypted Demo ─────────────────
+
+def _typical(client, ds="cleveland"):
+    spec = client.get(f"/api/feature_spec?ds={ds}").get_json()
+    return spec, {f["feature"]: f["default"] for f in spec["features"]}
+
+
+def test_feature_spec_covers_every_input(client):
+    spec, _ = _typical(client)
+    assert [f["feature"] for f in spec["features"]] == list(config.HD_FEATURE_INFO)
+    for f in spec["features"]:
+        if f["type"] == "number":
+            assert f["min"] <= f["q10"] <= f["default"] <= f["q90"] <= f["max"]
+        else:
+            assert f["default"] in [o["value"] for o in f["options"]]
+
+
+def test_custom_patient_runs_plaintext_and_encrypted(client):
+    from webapp import server
+    spec, vals = _typical(client)
+    r = client.post("/api/infer/logreg", json={"features": vals}).get_json()
+    assert r["custom"] is True and r["truth"] is None and r["fold"] == spec["fold"]
+    # plaintext comes from the fold model the spec names, on exactly these values
+    import pandas as pd
+    S = server.DATASETS["cleveland"]
+    row = pd.DataFrame([vals], columns=S.X.columns).astype(float)
+    expected = S.pipelines["logreg"][spec["fold"] - 1].predict_proba(row)[0, 1]
+    assert r["plaintext"]["prob"] == pytest.approx(expected, abs=1e-9)
+    assert r["encrypted"]["available"] and r["encrypted"]["agree"]
+    assert r["encrypted"]["prob"] == pytest.approx(r["plaintext"]["prob"], abs=0.06)
+
+
+def test_custom_patient_allows_unknown_only_where_imputed(client):
+    _, vals = _typical(client)
+    ok = client.post("/api/infer/logreg?encrypted=0", json={"features": dict(vals, ca=None, thal=None)})
+    assert ok.status_code == 200
+    assert client.post("/api/infer/logreg?encrypted=0", json={"features": dict(vals, age=None)}).status_code == 400
+
+
+@pytest.mark.parametrize("change", [{"thalach": 500}, {"age": "old"}, {"sex": 3}, {"cp": 9}])
+def test_custom_patient_rejects_bad_values(client, change):
+    _, vals = _typical(client)
+    r = client.post("/api/infer/logreg?encrypted=0", json={"features": dict(vals, **change)})
+    assert r.status_code == 400 and r.get_json()["error"]
+
+
+def test_custom_patient_with_the_elastic_learner(client):
+    _, vals = _typical(client)
+    r = client.post("/api/infer/elastic?encrypted=0", json={"features": vals}).get_json()
+    assert [b["model"] for b in r["elastic"]["base"]] == config.MODEL_KEYS
+    assert 0 <= r["plaintext"]["prob"] <= 1
+
+
+@pytest.mark.parametrize("ds", ["cleveland", "base1025_patient", "base1025_row"])
+def test_typical_patient_of_each_class(client, ds):
+    if ds != "cleveland" and not (config.DATASETS[ds]["results"] / "metrics.json").exists():
+        pytest.skip(f"run python -m healthguard.experiment --dataset {ds} first")
+    spec = client.get(f"/api/feature_spec?ds={ds}").get_json()
+    # each distinct patient counted once, so the base paper's copies don't count twice
+    assert sum(spec["typical_counts"].values()) <= 303
+    for cls, label in (("0", "No Disease"), ("1", "Disease")):
+        vals = {f["feature"]: f["typical"][cls] for f in spec["features"]}
+        for key in config.MODEL_KEYS:
+            r = client.post(f"/api/infer/{key}?ds={ds}&encrypted=0", json={"features": vals}).get_json()
+            assert r["plaintext"]["label"] == label, (ds, cls, key, r["plaintext"])

@@ -6,3 +6,5 @@ __pycache__/
 .pytest_cache/
 results/fhe/keys/
 .claude/
+# Office / Keynote lock files
+~$*

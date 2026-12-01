@@ -229,19 +229,40 @@
               <select id="fxModel" class="select"></select>
             </label>
             <p class="note hidden" id="fxModelNote"></p>
-            <label class="field">Patient
-              <div class="row">
-                <select id="fxPatient" class="select grow"></select>
+            <div class="field">Patient
+              <div class="toggle mode-toggle" id="fxMode" role="group" aria-label="Patient source">
+                <button class="toggle-btn active" data-mode="dataset">Dataset patient</button>
+                <button class="toggle-btn" data-mode="custom">Custom values</button>
+              </div>
+            </div>
+
+            <!-- Mode 1: a real patient from the dataset -->
+            <div id="fxDatasetMode">
+              <div class="row field-row">
+                <select id="fxPatient" class="select grow" aria-label="Patient"></select>
                 <button class="btn ghost" id="fxRandom">Random</button>
               </div>
-            </label>
-            <div class="scenarios">
-              <span class="field-label">Quick scenarios <span class="muted" id="fxScenModel"></span></span>
-              <div class="scenario-list" id="fxScenarios"></div>
+              <div class="scenarios">
+                <span class="field-label">Quick scenarios <span class="muted" id="fxScenModel"></span></span>
+                <div class="scenario-list" id="fxScenarios"></div>
+              </div>
+              <div class="scenario-note hidden" id="fxScenarioNote"></div>
+              <p class="note" id="fxFoldNote"></p>
+              <dl class="record" id="fxRecord"></dl>
             </div>
-            <div class="scenario-note hidden" id="fxScenarioNote"></div>
-            <p class="note" id="fxFoldNote"></p>
-            <dl class="record" id="fxRecord"></dl>
+
+            <!-- Mode 2: values typed in (or randomised) by the presenter -->
+            <div id="fxCustomMode" class="hidden">
+              <div class="row custom-actions">
+                <button class="btn ghost" id="fxRandomize" data-tip="Random values drawn from the dataset's typical ranges"><span aria-hidden="true"></span>Randomize</button>
+                <button class="btn ghost typical healthy" id="fxTypical0" data-tip="Median / most common value of every feature among patients without disease"><span class="dot" aria-hidden="true"></span>Typical: no disease</button>
+                <button class="btn ghost typical disease" id="fxTypical1" data-tip="Median / most common value of every feature among patients with disease"><span class="dot" aria-hidden="true"></span>Typical: disease</button>
+                <button class="btn ghost" id="fxFromPatient" data-tip="Start from the dataset patient currently selected">Copy selected patient</button>
+              </div>
+              <form class="custom-form" id="fxCustomForm" autocomplete="off" novalidate></form>
+              <p class="note" id="fxCustomNote"></p>
+            </div>
+
             <button class="btn primary block" id="fxRun">Run inference</button>
           </div>
 

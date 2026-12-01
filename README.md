@@ -20,8 +20,8 @@ by row (copies leak, scores inflated; shown for comparison).
 | | |
 |---|---|
 | Project specification | [`docs/synopsis/`](docs/synopsis/) |
-| Presentation (Phase 1) | [`docs/presentation/Phase1_Presentation.pptx`](docs/presentation/Phase1_Presentation.pptx) |
-| Demo walkthrough + viva Q&A | [DEMO.md](DEMO.md) |
+| Presentation (final phase) | [`docs/presentation/EL_Final_RVCE_AIML.pptx`](docs/presentation/EL_Final_RVCE_AIML.pptx) |
+| Demo README: setup, run, walkthrough, viva Q&A | [DEMO.md](DEMO.md) |
 | Papers | [`docs/papers/`](docs/papers/) |
 
 ## Research questions
@@ -103,7 +103,7 @@ python3.11 -m venv venv
 # 4. Start the dashboard on http://localhost:5001
 ./scripts/run_app.sh
 
-# Tests (38, ~1 min; one runs genuine encrypted MLP inference)
+# Tests (49, ~1 min; one runs genuine encrypted MLP inference)
 ~/aimlel-venv/bin/python -m pytest tests/ -p no:warnings
 ```
 

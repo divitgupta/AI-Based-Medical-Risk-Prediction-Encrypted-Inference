@@ -346,6 +346,93 @@ def _patient_record(S, i):
     return record
 
 
+# Custom patients are scored by the fold-1 models (their FHE circuits are the
+# ones kept in memory first). Every fold model has never seen such a patient.
+CUSTOM_FOLD = 0
+
+
+def _feature_spec(S):
+    """How each of the 13 inputs can be entered, from the dataset itself:
+    continuous → number within the observed range; binary / nominal → one of
+    the observed codes. Codes that were invalid in the CSV (ca, thal) may
+    also be left unknown, as the pipeline imputes them.
+
+    `typical` gives, per class (0 = no disease, 1 = disease), the median of
+    each number and the most common code of each category. Every distinct
+    patient counts once, so the base paper's repeated rows do not skew it."""
+    distinct = S.X.assign(_y=S.y).drop_duplicates()
+
+    def middle(values, step):
+        return float(np.round(np.median(values) / step) * step)
+
+    def most_common(values):
+        codes, counts = np.unique(values.astype(int), return_counts=True)
+        return int(codes[np.argmax(counts)])
+
+    spec = []
+    for col in S.X.columns:
+        info = config.HD_FEATURE_INFO[col]
+        v = S.X[col].dropna().to_numpy(dtype=float)
+        by_class = {c: distinct.loc[distinct["_y"] == c, col].dropna().to_numpy(dtype=float) for c in (0, 1)}
+        group = ("continuous" if col in config.HD_CONTINUOUS
+                 else "binary" if col in config.HD_BINARY else "nominal")
+        f = {"feature": col, "label": info["label"], "unit": info.get("unit", ""), "group": group}
+        if group == "continuous":
+            integer = bool(np.all(np.equal(np.mod(v, 1), 0)))
+            step = 1 if integer else 0.1
+            f.update({"type": "number", "step": step, "min": float(v.min()), "max": float(v.max()),
+                      "q10": float(np.quantile(v, 0.1)), "q90": float(np.quantile(v, 0.9)),
+                      "default": middle(v, step),
+                      "typical": {str(c): middle(x, step) for c, x in by_class.items()}})
+        else:
+            codes, counts = np.unique(v.astype(int), return_counts=True)
+            names = info.get("values", {})
+            f.update({"type": "choice",
+                      "options": [{"value": int(c), "label": names.get(int(c), f"code {int(c)}"),
+                                   "freq": int(n)} for c, n in zip(codes, counts)],
+                      "allow_unknown": col in config.HD_INVALID_CODES,
+                      "default": int(codes[np.argmax(counts)]),
+                      "typical": {str(c): most_common(x) for c, x in by_class.items()}})
+        spec.append(f)
+    return spec
+
+
+def _typical_counts(S):
+    """How many distinct patients each class's typical values come from."""
+    d = S.X.assign(_y=S.y).drop_duplicates()
+    return {str(c): int((d["_y"] == c).sum()) for c in (0, 1)}
+
+
+def _custom_row(S, values):
+    """Validate the submitted values and return them as a one-row DataFrame."""
+    import pandas as pd
+
+    if not isinstance(values, dict):
+        abort(400, "features must be an object of feature → value")
+    row = {}
+    for f in _feature_spec(S):
+        col, v = f["feature"], values.get(f["feature"])
+        if v is None or v == "":
+            if f.get("allow_unknown"):
+                row[col] = np.nan
+                continue
+            abort(400, f"{f['label']} is required")
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            abort(400, f"{f['label']} must be a number")
+        if not np.isfinite(v):
+            abort(400, f"{f['label']} must be a number")
+        if f["type"] == "number":
+            if not f["min"] <= v <= f["max"]:
+                abort(400, f"{f['label']} must be between {f['min']:g} and {f['max']:g}"
+                           f"{' ' + f['unit'] if f['unit'] and f['unit'] != 'code' else ''}")
+        elif v not in {o["value"] for o in f["options"]}:
+            abort(400, f"{f['label']} must be one of: {', '.join(o['label'] for o in f['options'])}")
+        row[col] = v
+    return pd.DataFrame([row], columns=S.X.columns).astype(float)
+
+
 def _patient_id(S):
     body = request.get_json(silent=True) or {}
     try:
@@ -445,6 +532,13 @@ def patients():
                     for i, f in enumerate(S.fold)])
 
 
+@app.route("/api/feature_spec")
+def feature_spec():
+    S = _ds()
+    return jsonify({"fold": CUSTOM_FOLD + 1, "features": _feature_spec(S),
+                    "typical_counts": _typical_counts(S)})
+
+
 @app.route("/api/scenarios")
 def scenarios():
     return jsonify(_ds().scenarios)
@@ -461,16 +555,22 @@ def patient(i):
         copies = [int(j) for j in same]
         # copies of this patient that sat in the training rows of the model scoring row i
         in_training = int(np.sum(S.fold[same] != S.fold[i]))
-    return jsonify({"id": i, "fold": int(S.fold[i]) + 1, "record": _patient_record(S, i),
+    raw = {c: (None if np.isnan(v) else float(v)) for c, v in S.X.iloc[i].items()}
+    return jsonify({"id": i, "fold": int(S.fold[i]) + 1, "record": _patient_record(S, i), "values": raw,
                     "patient": None if S.patient is None else int(S.patient[i]),
                     "copies": copies, "copies_in_training": in_training})
 
 
-def _encrypted_run(S, key, i, k):
+def _row_prob(S, key, x_row, k):
+    """Plaintext p(disease) of the fold-k model for a one-row DataFrame."""
+    return float(S.pipelines[key][k].predict_proba(x_row)[0, 1])
+
+
+def _encrypted_run(S, key, x_row, k):
     """Client encodes + encrypts, server computes on ciphertext, client decrypts."""
     pipe = S.pipelines[key][k]
     t_prep = time.perf_counter()
-    x_encoded = pipe.named_steps["prep"].transform(S.X.iloc[[i]])
+    x_encoded = pipe.named_steps["prep"].transform(x_row)
     prep_ms = (time.perf_counter() - t_prep) * 1000
     with _FHE_LOCKS[key]:
         try:
@@ -513,21 +613,26 @@ def infer(key):
         abort(400, f"unknown model '{key}'")
     if key == "elastic" and S.elastic_meta is None:
         abort(400, "Elastic Learner not built — run python -m healthguard.elastic")
-    i = _patient_id(S)
-    k = int(S.fold[i])
+    body = request.get_json(silent=True) or {}
+    if "features" in body:
+        # A made-up patient: new to every fold model, so any fold is a fair judge.
+        i, k, x_row = None, CUSTOM_FOLD, _custom_row(S, body["features"])
+    else:
+        i = _patient_id(S)
+        k, x_row = int(S.fold[i]), S.X.iloc[[i]]
     from healthguard.elastic import combine
 
     t0 = time.perf_counter()
     if key == "elastic":
-        base_plain = [_plain_prob(S, m, i, k) for m in config.MODEL_KEYS]
+        base_plain = [_row_prob(S, m, x_row, k) for m in config.MODEL_KEYS]
         p_plain = float(combine(S.elastic_meta[k], np.array(base_plain))[0][0])
     else:
-        p_plain = _plain_prob(S, key, i, k)
+        p_plain = _row_prob(S, key, x_row, k)
     plain_ms = (time.perf_counter() - t0) * 1000
 
     status = _status(S, key)
     out = {
-        "dataset": S.name, "patient_id": i, "fold": k + 1, "model": key,
+        "dataset": S.name, "patient_id": i, "custom": i is None, "fold": k + 1, "model": key,
         "model_name": "Elastic Learner" if key == "elastic" else config.MODEL_NAMES[key],
         "plaintext": {"prob": p_plain, "label": _label(int(p_plain >= 0.5)),
                       "latency_ms": plain_ms},
@@ -538,7 +643,7 @@ def infer(key):
     if request.args.get("encrypted", "1") == "0":
         out["encrypted"] = {"available": False, "reason": "skipped by request"}
     elif status["ready"] and key != "elastic":
-        r = _encrypted_run(S, key, i, k)
+        r = _encrypted_run(S, key, x_row, k)
         p_enc = r["prob"]
         out["encrypted"].update({
             "prob": p_enc, "label": _label(int(p_enc >= 0.5)),
@@ -550,7 +655,7 @@ def infer(key):
         # Elastic Learner: the server runs all three base circuits on the
         # patient's ciphertext; the client decrypts the three probabilities
         # and applies the small plaintext meta-learner itself.
-        runs = {m: _encrypted_run(S, m, i, k) for m in config.MODEL_KEYS}
+        runs = {m: _encrypted_run(S, m, x_row, k) for m in config.MODEL_KEYS}
         meta = S.elastic_meta[k]
         base_enc = np.array([runs[m]["prob"] for m in config.MODEL_KEYS])
         t_c = time.perf_counter()
@@ -589,7 +694,7 @@ def infer(key):
              "weight": float(meta.coef_[0][j]), "contribution": float(contrib[j])}
             for j, m in enumerate(config.MODEL_KEYS)]}
 
-    out["truth"] = {"label": _label(int(S.y[i])), "value": int(S.y[i])}
+    out["truth"] = None if i is None else {"label": _label(int(S.y[i])), "value": int(S.y[i])}
     return jsonify(out)
 
 
