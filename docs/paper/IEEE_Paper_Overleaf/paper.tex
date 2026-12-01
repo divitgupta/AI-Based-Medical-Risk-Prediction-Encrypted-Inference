@@ -1,0 +1,289 @@
+% IEEE conference paper: AI-Based Medical Risk Prediction with Encrypted Inference
+% Compile with pdflatex (run twice), or upload this folder to Overleaf.
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+
+\begin{document}
+
+\title{AI-Based Medical Risk Prediction with Encrypted Inference:\\
+Model Complexity versus the Cost of Privacy}
+
+% ---- Replace the placeholders below with the real names, USNs and e-mails ----
+\author{
+\IEEEauthorblockN{[Author 1]}
+\IEEEauthorblockA{\textit{Dept. of Computer Science and Engineering}\\
+\textit{RV College of Engineering}\\
+Bengaluru, India\\
+[email]}
+\and
+\IEEEauthorblockN{[Author 2]}
+\IEEEauthorblockA{\textit{Dept. of Computer Science and Engineering}\\
+\textit{RV College of Engineering}\\
+Bengaluru, India\\
+[email]}
+\and
+\IEEEauthorblockN{[Author 3]}
+\IEEEauthorblockA{\textit{Dept. of Computer Science and Engineering}\\
+\textit{RV College of Engineering}\\
+Bengaluru, India\\
+[email]}
+\and
+\IEEEauthorblockN{[Guide Name]}
+\IEEEauthorblockA{\textit{Dept. of Computer Science and Engineering}\\
+\textit{RV College of Engineering}\\
+Bengaluru, India\\
+[email]}
+}
+
+\maketitle
+
+\begin{abstract}
+Machine-learning models can flag heart disease from routine clinical measurements, but offering such a model as a cloud service exposes every patient's record to the server. Fully homomorphic encryption (FHE) removes that exposure by letting the server compute on ciphertext, at a cost that depends on the model. We study how diagnostic accuracy and encryption cost change together as model complexity grows. Logistic regression (LR), XGBoost and a multilayer perceptron (MLP), plus a stacking elastic-net learner, are trained on the 303-patient Cleveland dataset with nested, stratified 5-fold cross-validation and recall-weighted (F2) selection, after correcting the inverted labels of its public Kaggle export. Every fold's model is compiled to a TFHE circuit with Concrete ML. LR is the most accurate model (85.1\% accuracy, 0.915 ROC-AUC) and by far the cheapest to encrypt: 12\,ms per patient with no bootstrapping. The MLP (83.5\%) needs 5.0\,s and 2.6\,GB of evaluation keys, and XGBoost (80.2\%) 49.8\,s and about 37,800 programmable bootstraps per patient. Encrypted decisions match plaintext for 302, 303 and 303 of 303 patients. Re-evaluating the base paper on its own 1,025-row dataset shows that the file holds only 302 distinct patients: a row-wise split leaks copies of 99\% of test rows into training and inflates XGBoost to 99.2\%, while a patient-grouped split gives 79.2\%, and LR reaches 85.7\% against the reported 85\% while keeping every decision under encryption. On this problem the simplest model is both the most accurate and the cheapest to keep private.
+\end{abstract}
+
+\begin{IEEEkeywords}
+heart disease prediction, fully homomorphic encryption, TFHE, privacy-preserving machine learning, model complexity, data leakage
+\end{IEEEkeywords}
+
+% =====================================================================
+\section{Introduction}
+
+Cardiovascular diseases cause about 17.9 million deaths a year, around 32\% of all deaths worldwide~\cite{who}. Much of a first diagnosis rests on cheap measurements such as age, blood pressure, cholesterol, chest pain type and an exercise ECG, and models trained on such records can estimate a patient's risk of coronary artery disease~\cite{detrano,uci}. Such a model is most useful as a service that a clinic or a health app can query. That is also where the privacy problem lies: the server sees every patient's data in plain form, and transport encryption does not help, because the server must decrypt the data to compute on it.
+
+Homomorphic encryption lets a server evaluate a function on encrypted inputs and return an encrypted result that only the client can decrypt~\cite{gentry}. Its cost, however, depends on the model. A linear model needs only additions and multiplications by known weights, while every neuron activation or tree comparison of a complex model needs an expensive bootstrapping operation. Our base paper, Naresh and Reddi~\cite{naresh}, showed that an encrypted logistic regression stays within 1--3\% of its plaintext accuracy under the CKKS scheme. It did not compare models of increasing complexity under encryption, or measure what each one costs.
+
+This paper asks two linked questions. Does a more complex model diagnose heart disease better on a small clinical dataset? And what does it cost to serve each model under FHE? Our contributions are:
+\begin{itemize}
+\item A leakage-free comparison of LR, XGBoost, an MLP and a stacking Elastic Learner with nested cross-validation and recall-weighted selection, after finding and correcting inverted labels in the widely used Kaggle export of the Cleveland data.
+\item Compilation of all three models to TFHE with Concrete ML~\cite{concreteml}, with a per-patient check of encrypted against plaintext decisions and a per-model cost breakdown: bootstraps, key and ciphertext sizes, time and memory.
+\item A re-evaluation of the base paper on its own dataset, showing that its 1,025 rows are 302 patients repeated, and quantifying how a row-wise split inflates complex models.
+\item A working dashboard that runs live encrypted inference for every model on dataset or user-entered patients.
+\end{itemize}
+
+% =====================================================================
+\section{Related Work}
+
+Naresh and Reddi~\cite{naresh} encrypt a logistic regression with CKKS (TenSEAL) and evaluate it on three heart disease datasets, reporting 85\% plaintext and 84\% encrypted accuracy on the 1,025-row Kaggle file and better results than an encrypted SVM. Dziri et al.~\cite{dziri} run CKKS inference with five models on several heart disease datasets and find encrypted accuracy comparable to plaintext, with up to 100\% agreement. {\v{C}}epov{\'a} et al.~\cite{cepova} classify homomorphically encrypted time-series cardiac MRI with a multi-faceted LSTM and report 97.5\% accuracy.
+
+CryptoNets~\cite{cryptonets} first evaluated a neural network on encrypted data, replacing ReLU with $x^2$ because its scheme could only add and multiply; Faster CryptoNets~\cite{fastercryptonets} added sparsity and quantisation, and Delphi~\cite{delphi} combined HE with garbled circuits, showing that non-linear layers dominate the cost of private inference. CKKS~\cite{ckks} supports approximate real arithmetic but only polynomial functions. TFHE~\cite{tfhe} instead provides fast bootstrapping, and programmable bootstrapping (PBS)~\cite{pbs} applies an arbitrary lookup table during the bootstrap, so ReLUs and comparisons can be evaluated exactly. Concrete ML~\cite{concreteml} quantises scikit-learn~\cite{sklearn}, XGBoost~\cite{xgboost} and PyTorch~\cite{pytorch} models and compiles them into TFHE circuits. On the evaluation side, tuning on the folds used for testing biases the estimate~\cite{varma}, and train--test leakage inflates results~\cite{kaufman}; both concerns shape our protocol.
+
+% =====================================================================
+\section{Methodology}
+
+\subsection{Data and Label Correction}
+The main dataset is the Cleveland heart disease data~\cite{detrano,uci} in its Kaggle export: 303 patients, 13 clinical features (five continuous, three binary, five nominal) and a binary target. In this export, \texttt{target}~$=1$ means \emph{no} disease. The \texttt{target}~$=0$ group has far more exercise-induced angina (55\% vs.\ 14\%), more ST depression (1.59 vs.\ 0.58), more coloured vessels and a lower maximum heart rate, and the 165 rows with \texttt{target}~$=1$ match the 164 healthy patients of the original UCI data. We therefore use $\textit{disease} = 1 - \textit{target}$, giving 138 positive and 165 negative patients. Without this fix, recall would measure how well a model finds healthy people. Seven rows carry codes absent from the UCI codebook (\texttt{ca}~$=4$, \texttt{thal}~$=0$); they are treated as missing and imputed inside each training fold.
+
+\subsection{Preprocessing and Validation Protocol}
+Continuous features are standardised, binary features passed through, and nominal features imputed (most frequent) and one-hot encoded, giving 25 model inputs. All steps live in a scikit-learn pipeline fitted on the training fold only. We use stratified 5-fold cross-validation, so each patient receives exactly one out-of-fold prediction from a model that never saw them, and tune hyperparameters with an inner 5-fold grid search inside each outer training part. Metrics are reported pooled over all out-of-fold predictions, with the standard deviation across folds.
+
+\subsection{Models}
+\textbf{Logistic regression} with L2 regularisation and balanced class weights, $C \in \{0.01, 0.1, 1, 10\}$; it has 26 parameters. \textbf{XGBoost}~\cite{xgboost} with 100 or 300 trees, depth $\in \{3,5,8\}$ and learning rate $\in \{0.05, 0.2\}$; the selected ensembles have 1,896--6,610 nodes. An \textbf{MLP} $25 \rightarrow 16 \rightarrow 8 \rightarrow 1$ with ReLU, dropout 0.3 and a class-weighted cross-entropy, trained with Adam and early stopping on a 15\% validation slice (561 parameters). The \textbf{Elastic Learner} is a stacking meta-learner~\cite{wolpert}: an elastic-net~\cite{zou} logistic regression over the three models' logits, trained only on inner out-of-fold predictions so that it never learns from patients the base models were fitted on.
+
+\subsection{Model Selection}
+Because a missed disease case costs more than a false alarm, hyperparameters are selected on F2, which weights recall twice as heavily as precision. The recommended model is chosen by a fixed rule: the highest pooled F2, where models within 0.01 are tied, and among tied models the cheapest to run encrypted wins.
+
+\subsection{Compilation to FHE}
+Each fold's fitted model is quantised and compiled with Concrete ML~1.9 into a TFHE circuit: LR at 8 bits, XGBoost at 7 bits, and the MLP at 7 bits with accumulators rounded to 6 bits. For LR only the weighted sum is computed encrypted, and the client applies the sigmoid after decryption, so no bootstrapping is needed. Every tree comparison in XGBoost and every ReLU of the MLP costs one PBS. The client holds the secret key; the server receives only ciphertext and evaluation keys. Encrypted predictions for all patients come from FHE simulation, which executes the circuit's exact integer arithmetic; genuine encrypted execution on sample patients from every fold matched the simulation exactly, and all costs are from genuine execution.
+
+\subsection{The Base Paper's Dataset}
+The base paper uses the 1,025-row Kaggle file \texttt{johnsmith88/heart-disease-dataset}. Matching rows against the Cleveland data shows that it contains only 302 distinct patients, all from Cleveland with identical values and inverted labels; 187 patients appear three times, 114 four times and one eight times. We retrain the full pipeline on this file twice: with a \emph{row split} (the same stratified 5-fold split applied to rows) and with a \emph{patient split} (StratifiedGroupKFold with the matched patient as group, also used for the inner tuning folds, the MLP's early-stopping slice and the Elastic Learner's inner predictions).
+
+% =====================================================================
+\section{System Implementation}
+
+Fig.~\ref{fig:arch} shows the system. An offline pipeline trains, evaluates and compiles the models and saves metrics, predictions, fitted pipelines and FHE client and server bundles. A Flask application loads these results without retraining or recompiling. A patient's values pass to a client object, which preprocesses, quantises and encrypts them; a server object evaluates the circuit on ciphertext using only evaluation keys; the client decrypts and applies the threshold. The input ciphertext is 600 bytes for every model. The dashboard runs offline and has four tabs (data, results, a live encrypted demo and the cost study) and a switch between the Cleveland data and the base paper's data split by patient or by row. In the demo, a user can run quick scenarios chosen by each model's own out-of-fold probability, or enter a new patient, with values validated against the ranges in the data. Forty-nine automated tests check label handling, the absence of leakage (including patient grouping), reproducibility and agreement between live, stored and encrypted predictions.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{architecture.png}
+\caption{System architecture. Top: offline training, evaluation and compilation to FHE. Bottom: live encrypted inference, in which only ciphertext and evaluation keys reach the server.}
+\label{fig:arch}
+\end{figure*}
+
+% =====================================================================
+\section{Results}
+
+All results are pooled out-of-fold over the 303 Cleveland patients, with disease as the positive class, unless stated otherwise. Timings are genuine encrypted execution on an Apple M4 laptop CPU, averaged over the five fold circuits.
+
+\subsection{Model Comparison}
+Table~\ref{tab:results} compares the models. LR is the best or tied on every metric except recall, where the MLP is ahead by one patient. The fold-to-fold spread ($\pm$3--6 accuracy points) exceeds the gap between LR and the MLP; XGBoost is clearly behind, missing 34 of 138 disease cases against 26 for LR and 25 for the MLP. The ROC curves (Fig.~\ref{fig:roc}) confirm the ordering. The Elastic Learner does not beat LR, and its learned weights swing between folds. LR, the MLP and the Elastic Learner tie on F2 within 0.01, so the selection rule recommends LR. Added complexity does not improve diagnosis on 303 patients.
+
+\begin{table}[t]
+\caption{Plaintext Results, Pooled Out-of-Fold (303 Patients)}
+\label{tab:results}
+\centering
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{lcccccc}
+\toprule
+Model & Acc. & Prec. & Recall & F2 & AUC & Size \\
+\midrule
+LR & \textbf{85.1} & \textbf{85.5} & 81.2 & \textbf{0.820} & \textbf{0.915} & 26 par. \\
+MLP & 83.5 & 81.9 & \textbf{81.9} & 0.819 & 0.901 & 561 par. \\
+XGBoost & 80.2 & 80.0 & 75.4 & 0.762 & 0.873 & $\le$6,610 nodes \\
+Elastic & 83.5 & 82.4 & 81.2 & 0.814 & 0.906 & 3 models \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{roc.pdf}
+\caption{Out-of-fold ROC curves of the four models.}
+\label{fig:roc}
+\end{figure}
+
+\subsection{Accuracy under Encryption}
+Table~\ref{tab:fhe} compares each model's encrypted and plaintext decisions patient by patient, and Fig.~\ref{fig:scatter} plots the probabilities. XGBoost and the MLP agree with plaintext on all 303 patients, LR on 302. The one disagreement is a borderline patient whose plaintext probability of 0.533 is moved to 0.483 by 8-bit quantisation; the encrypted model happens to be right on this patient, so the 0.3-point gain is chance. XGBoost's probabilities move the most (up to 0.240) but never across the threshold. Because genuine execution matched simulation exactly, quantisation, not encryption, causes every difference.
+
+\begin{table}[t]
+\caption{Plaintext versus Encrypted Predictions (303 Patients)}
+\label{tab:fhe}
+\centering
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lccccc}
+\toprule
+Model & Bits & Plain & Encr. & Same & Max shift \\
+\midrule
+LR & 8 & 85.15 & 85.48 & 302/303 & 0.058 \\
+XGBoost & 7 & 80.20 & 80.20 & 303/303 & 0.240 \\
+MLP & 7 (r6) & 83.50 & 83.50 & 303/303 & 0.084 \\
+Elastic & -- & 83.50 & 83.50 & 301/303 & 0.106 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{plain_vs_enc.pdf}
+\caption{Encrypted against plaintext probability of disease for every patient. Points off the diagonal are quantisation error; only one LR patient crosses the 0.5 threshold.}
+\label{fig:scatter}
+\end{figure*}
+
+\subsection{Cost of Encryption}
+Table~\ref{tab:cost} and Fig.~\ref{fig:cost} show the cost per patient. Encrypted time grows by more than three orders of magnitude from LR to XGBoost while accuracy does not grow. LR needs no bootstrapping and no evaluation keys and answers in 12\,ms. The MLP needs only 246 PBS, but its 16-bit accumulators require 2.57\,GB of keys and 4.6\,GB of peak memory; XGBoost needs about 37,800 PBS (20,100--66,300 across folds) and 49.8\,s. The Elastic Learner, which runs all three circuits, takes 54.9\,s.
+
+\begin{table}[t]
+\caption{Cost of Encrypted Inference per Patient}
+\label{tab:cost}
+\centering
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccc}
+\toprule
+Model & PBS & Eval. keys & Output ct. & Time & Memory \\
+\midrule
+LR & 0 & none & 10\,kB & \textbf{12\,ms} & $<$1\,MB \\
+MLP & 246 & 2.57\,GB & 66\,kB & 5.0\,s & 4.6\,GB \\
+XGBoost & 37,820 & 961\,MB & 3.6\,MB & 49.8\,s & 1.3\,GB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{cost.pdf}
+\caption{Encrypted time and evaluation-key size per model (log scale).}
+\label{fig:cost}
+\end{figure}
+
+\subsection{Quantisation and Activation}
+Fewer bits are cheaper but less faithful. XGBoost at 5 and 6 bits flips 7 and 6 decisions (maximum shift 0.544 and 0.340); 7 bits keeps all 303. For the MLP, 6 bits costs only 25 PBS but shifts probabilities by up to 0.314, while 8 bits flips one decision and needs 4.59\,GB of keys; 7 bits with 6-bit rounding balances the two. Replacing ReLU with $x^2$, as CKKS-based networks must~\cite{cryptonets}, brings no saving under TFHE (250 vs.\ 246 PBS) and lowers accuracy from 83.5\% to 82.5\% in plaintext and to 80.2\% encrypted.
+
+\subsection{The Base Paper on Its Own Dataset}
+Table~\ref{tab:base} and Fig.~\ref{fig:base} show the retrained models on the base paper's 1,025-row file. With a row split, 99\% of test rows have an identical copy in training, and flexible models memorise their test patients: XGBoost reaches 99.2\% and the MLP 96.2\%. The row-split XGBoost even grows deeper trees (about 102,000 PBS and 136\,s per encrypted patient). With a patient split, XGBoost falls to 79.2\%, close to its Cleveland result, while LR barely changes. Split honestly, our LR reaches 85.7\% against the reported 85\%, and encrypted LR keeps all 1,025 decisions, where the base paper's encrypted model lost about one point.
+
+\begin{table}[t]
+\caption{Accuracy (\%) on the Base Paper's 1,025-Row Dataset}
+\label{tab:base}
+\centering
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccc}
+\toprule
+Evaluation & LR & Enc.\ LR & XGB & MLP & Leak \\
+\midrule
+Base paper (CKKS)~\cite{naresh} & 85 & 84 & -- & -- & n/s \\
+Row split & 85.9 & 85.9 & 99.2 & 96.2 & 99\% \\
+Patient split & \textbf{85.7} & \textbf{85.7} & 79.2 & 84.6 & 0\% \\
+Cleveland models & 85.2 & 85.5 & 80.4 & 83.6 & 0\% \\
+\bottomrule
+\multicolumn{6}{l}{\footnotesize Leak: test rows with a copy in training; n/s: split not stated.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{base_split.pdf}
+\caption{Accuracy on the base paper's data when splitting by row (copies leak) and by patient.}
+\label{fig:base}
+\end{figure}
+
+% =====================================================================
+\section{Discussion and Limitations}
+
+Three independent results agree. On the Cleveland data the simplest model is the most accurate or tied; a learner built to combine all three models cannot beat it; and on the base paper's data, split honestly, the ranking is unchanged. Only a leaking split makes complex models look better. Meanwhile, encryption cost rises from milliseconds and no keys to nearly a minute and gigabytes of keys as models grow. For a private diagnostic service on data of this size, the simplest model wins twice. The duplicated dataset is also a caution for the wider literature: results reported on the 1,025-row file with a random row split mostly measure memorisation.
+
+The study has limits. Both datasets come from the same 302 Cleveland patients; the base paper's Statlog file is no help, as 269 of its 270 rows are also Cleveland patients. External validation on a new cohort such as Framingham, which has different features, remains future work. Client and server run in one process in our prototype, encrypted predictions for all patients use simulation verified by genuine runs on samples, and timings come from a single laptop CPU without hardware acceleration.
+
+% =====================================================================
+\section{Conclusion}
+
+We compared logistic regression, XGBoost, an MLP and a stacking learner for heart disease prediction under a leakage-free protocol and served all of them under fully homomorphic encryption. Encryption preserved every model's decisions on at least 302 of 303 patients, but its cost grew from 12\,ms for logistic regression to 5\,s for the MLP and about 50\,s for XGBoost, while accuracy did not grow with complexity. On the base paper's own data, a patient-grouped split removed a 20-point inflation of complex models and confirmed the same ranking. Future work includes external validation, a deployment with separate client and server machines, GPU-accelerated TFHE, and a head-to-head comparison with CKKS on the same models and folds.
+
+% =====================================================================
+\begin{thebibliography}{99}
+
+\bibitem{who} World Health Organization, ``Cardiovascular diseases (CVDs),'' fact sheet, Jun. 2021. [Online]. Available: \url{https://www.who.int/news-room/fact-sheets/detail/cardiovascular-diseases-(cvds)}
+
+\bibitem{detrano} R. Detrano \emph{et al.}, ``International application of a new probability algorithm for the diagnosis of coronary artery disease,'' \emph{Amer. J. Cardiol.}, vol. 64, no. 5, pp. 304--310, 1989.
+
+\bibitem{uci} A. Janosi, W. Steinbrunn, M. Pfisterer, and R. Detrano, ``Heart Disease,'' UCI Machine Learning Repository, 1988, doi: 10.24432/C52P4X.
+
+\bibitem{gentry} C. Gentry, ``Fully homomorphic encryption using ideal lattices,'' in \emph{Proc. 41st ACM Symp. Theory Comput. (STOC)}, 2009, pp. 169--178.
+
+\bibitem{naresh} V. S. Naresh and S. Reddi, ``Exploring the future of privacy-preserving heart disease prediction: a fully homomorphic encryption-driven logistic regression approach,'' \emph{J. Big Data}, vol. 12, art. 52, 2025, doi: 10.1186/s40537-025-01098-6.
+
+\bibitem{concreteml} Zama, ``Concrete ML: a privacy-preserving machine learning library using fully homomorphic encryption for data scientists,'' 2022. [Online]. Available: \url{https://github.com/zama-ai/concrete-ml}
+
+\bibitem{dziri} M. Dziri, H. Touati, H. Ghazzai, M. Hadded, O. K. Khalil, and A. Laouiti, ``Privacy-preserving machine learning for heart disease detection using fully homomorphic encryption,'' TechRxiv preprint, Oct. 2025, doi: 10.36227/techrxiv.176115157.76814460/v1.
+
+\bibitem{cepova} L. {\v{C}}epov{\'a}, M. Elangovan, J. V. N. Ramesh, M. K. Chohan, A. Verma, and F. Mohammad, ``Improving privacy-preserving multi-faceted long short-term memory for accurate evaluation of encrypted time-series MRI images in heart disease,'' \emph{Sci. Rep.}, vol. 14, art. 20218, 2024.
+
+\bibitem{cryptonets} N. Dowlin, R. Gilad-Bachrach, K. Laine, K. Lauter, M. Naehrig, and J. Wernsing, ``CryptoNets: Applying neural networks to encrypted data with high throughput and accuracy,'' in \emph{Proc. 33rd Int. Conf. Mach. Learn. (ICML)}, 2016, pp. 201--210.
+
+\bibitem{fastercryptonets} E. Chou, J. Beal, D. Levy, S. Yeung, A. Haque, and L. Fei-Fei, ``Faster CryptoNets: Leveraging sparsity for real-world encrypted inference,'' arXiv:1811.09953, 2018.
+
+\bibitem{delphi} P. Mishra, R. Lehmkuhl, A. Srinivasan, W. Zheng, and R. A. Popa, ``Delphi: A cryptographic inference service for neural networks,'' in \emph{Proc. 29th USENIX Security Symp.}, 2020, pp. 2505--2522.
+
+\bibitem{ckks} J. H. Cheon, A. Kim, M. Kim, and Y. Song, ``Homomorphic encryption for arithmetic of approximate numbers,'' in \emph{Advances in Cryptology -- ASIACRYPT 2017}, LNCS 10624, pp. 409--437.
+
+\bibitem{tfhe} I. Chillotti, N. Gama, M. Georgieva, and M. Izabach{\`e}ne, ``TFHE: Fast fully homomorphic encryption over the torus,'' \emph{J. Cryptol.}, vol. 33, no. 1, pp. 34--91, 2020.
+
+\bibitem{pbs} I. Chillotti, M. Joye, and P. Paillier, ``Programmable bootstrapping enables efficient homomorphic inference of deep neural networks,'' in \emph{Cyber Security Cryptography and Machine Learning (CSCML)}, LNCS 12716, 2021, pp. 1--19.
+
+\bibitem{sklearn} F. Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, 2011.
+
+\bibitem{xgboost} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. 22nd ACM SIGKDD Int. Conf. Knowl. Discov. Data Min.}, 2016, pp. 785--794.
+
+\bibitem{pytorch} A. Paszke \emph{et al.}, ``PyTorch: An imperative style, high-performance deep learning library,'' in \emph{Adv. Neural Inf. Process. Syst. 32}, 2019, pp. 8024--8035.
+
+\bibitem{varma} S. Varma and R. Simon, ``Bias in error estimation when using cross-validation for model selection,'' \emph{BMC Bioinformatics}, vol. 7, art. 91, 2006.
+
+\bibitem{kaufman} S. Kaufman, S. Rosset, C. Perlich, and O. Stitelman, ``Leakage in data mining: Formulation, detection, and avoidance,'' \emph{ACM Trans. Knowl. Discov. Data}, vol. 6, no. 4, art. 15, 2012.
+
+\bibitem{wolpert} D. H. Wolpert, ``Stacked generalization,'' \emph{Neural Netw.}, vol. 5, no. 2, pp. 241--259, 1992.
+
+\bibitem{zou} H. Zou and T. Hastie, ``Regularization and variable selection via the elastic net,'' \emph{J. Roy. Statist. Soc. B}, vol. 67, no. 2, pp. 301--320, 2005.
+
+\end{thebibliography}
+
+\end{document}
